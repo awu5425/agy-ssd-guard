@@ -36,9 +36,12 @@
 
 仅使用 Antigravity 官方 `hooks.json` / `rules/AGENTS.md` 接口与 Node.js 标准库实现：
 
-1. **第 1 层 · 事前拦截（`PreToolUse`）**：拦截未重定向输出的 `IsDaemon: true` 常驻服务及无界流命令（裸 `adb logcat`、`docker/kubectl/podman logs -f`、`tail -f`、`Get-Content -Wait`）；排除引号内比较符（如 `x > 0`）和裸 `2>&1`；应急放行在命令末尾加 `# ssd-guard: allow`。
-2. **第 2 层 · 会话预警 + 升级自动复测（`PreInvocation`, `invocationNum == 0`）**：
-   - 活跃 `task-*.log` 超过 **`10 MB`** 时提醒 Agent 主动 `kill` 止损。
+1. **第 1 层 · 事前拦截（`PreToolUse`）**：
+   - 拦截未重定向输出的 `IsDaemon: true` 常驻服务及 `WaitMsBeforeAsync <= 1000` 刻意后台命令（自动豁免插件自身探针）。
+   - 拦截无界流命令（裸 `adb logcat`、`docker/kubectl/podman logs -f`、`tail -f`、`Get-Content -Wait`）。
+   - 拦截无字节/列宽上限的递归搜索（`rg`、`grep -r`、`git grep`、`findstr /s`、递归 `Select-String`），点明仅靠 `head -n` 挡不住 245 MB 单行压缩 JSON；安全排除引号内字面量、比较符（`x > 0`）与裸 `2>&1`；应急放行可在命令末尾加 `# ssd-guard: allow`。
+2. **第 2 层 · 阶梯会话预警 + 升级自动复测（`PreInvocation`, `invocationNum == 0`）**：
+   - 按 `10 / 20 / 32 / 50 / 100+ MB` 阶梯对活跃 `task-*.log` 触发防抖告警，并换算持续覆写的 **`GB/hr` 估算写盘速率**，提醒 Agent 主动 `kill` 止损。
    - 每次开轮仅对 `language_server` 做 **`0.2 ms` `fs.statSync`（`size:mtimeMs`）**，一旦发现 Antigravity 升级或热修，首轮自动跑一次 `2.0 MB` 探针并将结果写入 `checked-version.json`（带 10 分钟防重冷却）。
 3. **第 3 层 · 独立挂机硬熔断（`watchdog-daemon.cjs`）**：
    - 每 **3 秒**仅做 `stat` 元数据检查（**闲置严格 `0` 字节写盘**），随宿主退出自动退出；Windows 通过 `Win32_Process.Create` 脱离短命 Job Object。
@@ -47,9 +50,17 @@
 
 ---
 
-## 快速安装与卸载
+## 快速安装、体检审计与卸载
 
-### Windows (PowerShell)
+### 方式一：Antigravity CLI 插件安装
+
+```bash
+agy plugin install https://github.com/awu5425/agy-ssd-guard
+```
+
+内置 `/agy-ssd-guard` Skill（[`skills/agy-ssd-guard/SKILL.md`](skills/agy-ssd-guard/SKILL.md)），可在对话中直接呼出体检、只读审计与旧日志清理。
+
+### 方式二：Windows (PowerShell) — 安装插件并立即拉起看门狗
 
 ```powershell
 git clone https://github.com/awu5425/agy-ssd-guard.git
@@ -57,12 +68,14 @@ cd agy-ssd-guard
 
 .\scripts\install.ps1
 .\scripts\install.ps1 -Status
+.\scripts\install.ps1 -Audit
+.\scripts\install.ps1 -CleanStale -MinMB 5 -OlderThanHours 24  # 默认仅 dry-run，加 -Apply 才删除
 
 # 官方修复后一键无残留卸载：
 .\scripts\install.ps1 -Uninstall
 ```
 
-### macOS / Linux (Bash)
+### 方式三：macOS / Linux (Bash)
 
 ```bash
 git clone https://github.com/awu5425/agy-ssd-guard.git
@@ -71,6 +84,8 @@ cd agy-ssd-guard
 chmod +x scripts/install.sh
 ./scripts/install.sh
 ./scripts/install.sh --status
+./scripts/install.sh --audit
+./scripts/install.sh --clean-stale --min-mb 5 --older-than-hours 24
 
 # 卸载：
 ./scripts/install.sh --uninstall
@@ -94,7 +109,7 @@ chmod +x scripts/install.sh
 node --test tests/ssd-guard.test.cjs
 ```
 
-全部 9 项测试均在临时目录隔离运行，不触碰真实 `~/.gemini` 配置。
+全部 14 项测试均在临时目录隔离运行，不触碰真实 `~/.gemini` 配置，并已接入 GitHub Actions 三端 CI（Ubuntu / macOS / Windows，Node 20 & 22）。
 
 ## 开源协议
 

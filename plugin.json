@@ -1,7 +1,30 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-ssd-guard",
   "displayName": "AGY SSD Guard",
-  "description": "Proactive 3+1 layer defense against Google Antigravity background task-*.log full-buffer rewrite SSD write amplification: PreToolUse stream gate, PreInvocation bloat warning + automatic upgrade probe, zero-idle-write surgical circuit breaker, and optional RAMDisk junction routing.",
+  "version": "0.3.0",
+  "description": "Proactive 3+1 layer defense against Google Antigravity background task-*.log O(N^2) SSD write amplification: PreToolUse stream/search/bg gates, tiered PreInvocation warnings + automatic upgrade probe, zero-idle-write surgical circuit breaker, RAMDisk junction routing, and read-only audit/cleanup CLI.",
+  "author": {
+    "name": "awu5425",
+    "url": "https://github.com/awu5425"
+  },
+  "license": "MIT",
   "repository": "https://github.com/awu5425/agy-ssd-guard",
-  "homepage": "https://github.com/awu5425/agy-ssd-guard"
+  "homepage": "https://github.com/awu5425/agy-ssd-guard",
+  "keywords": [
+    "antigravity",
+    "google-antigravity",
+    "ssd",
+    "nvme",
+    "write-amplification",
+    "logprogress",
+    "hooks",
+    "watchdog",
+    "tbw"
+  ],
+  "suggestedPrompts": [
+    "Check AGY SSD Guard status and audit Antigravity task logs",
+    "Run a dry-run cleanup of stale oversized Antigravity task logs",
+    "Run the LogProgress upgrade probe to test if this Antigravity build is patched"
+  ]
 }

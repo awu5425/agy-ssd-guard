@@ -5,9 +5,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const GUARD_VERSION = '0.2.0';
+const GUARD_VERSION = '0.3.0';
 const ALLOW_BYPASS_TOKEN = '# ssd-guard: allow';
 const UPGRADE_PROMPT_COOLDOWN_MS = 10 * 60 * 1000;
+const ALERT_LADDER_MB = Object.freeze([2, 5, 10, 20, 32, 50, 100, 250, 500, 1024]);
 
 const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
@@ -116,11 +117,140 @@ function detectUnboundedStreamReason(cmd) {
   return null;
 }
 
+function isGuardSelfCommand(cmd) {
+  if (typeof cmd !== 'string' || !cmd) return false;
+  return /\bnode(?:\.exe)?\b[^\n;|&]*\b(?:upgrade-probe|hook-entry)\.cjs\b/i.test(cmd);
+}
+
+function extractShortFlagChars(rest) {
+  const chars = new Set();
+  const re = /(?:^|\s)-([a-zA-Z]+)(?=\s|$)/g;
+  let m;
+  while ((m = re.exec(rest)) !== null) {
+    for (const ch of m[1]) chars.add(ch);
+  }
+  return chars;
+}
+
+function hasByteOrColumnCap(unquoted, rawCmd = '') {
+  if (
+    /(?:\|\s*(?:head|tail)\s+(?:-[a-zA-Z]*c|--bytes(?:=|\s+))|\|\s*cut\s+(?:-[a-zA-Z]*[cb]|--(?:characters|bytes))|\|\s*fold\b|\|\s*dd\b[^\n;&|]*\bcount=|\|\s*(?:Measure-Object|Group-Object)\b|\|\s*Select-Object\b[^\n;&|]*\bPath\b(?![^\n;&|]*\bLine\b))/i.test(
+      unquoted
+    )
+  ) {
+    return true;
+  }
+  if (rawCmd && /\|\s*(?:ForEach-Object|foreach|%)\s*\{[^}]*(?:\.Substring\s*\(|\[0\.\.\d+\])/i.test(rawCmd)) {
+    return true;
+  }
+  return false;
+}
+
+function detectUnboundedSearchReason(cmd) {
+  if (typeof cmd !== 'string' || !cmd) return null;
+  if (hasOutputRedirection(cmd)) return null;
+
+  const unquoted = stripQuotedLiterals(cmd);
+  if (hasByteOrColumnCap(unquoted, cmd)) return null;
+
+  const hasLineOnlyCap =
+    /(?:\|\s*head\s+(?:-n\s*\d+|-\d+\b)|\|\s*(?:Select-Object|select)\s+[^\n;&|]*-(?:First|Last)\s+\d+)/i.test(
+      unquoted
+    );
+  const lineCapNote = hasLineOnlyCap
+    ? '（注意：`head -n` / `Select-Object -First` 只限行数，命中单行 245 MB 压缩 JSON 时仍会整行透传触发全量重写）'
+    : '';
+
+  const segments = unquoted
+    .split(/(?:&&|\|\||[;&|\r\n]+)+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const hasPwshRecurse =
+    /(?:(?:Get-ChildItem|gci|ls|dir)\b[^\n;&|]*-Recurse\b|-Path\s+[^\n;&|]*\*\*)/i.test(unquoted);
+
+  for (const seg of segments) {
+    let m = /^rg(?:\.exe)?\b(.*)$/i.exec(seg);
+    if (m) {
+      const rest = m[1];
+      const short = extractShortFlagChars(rest);
+      if (
+        short.has('l') ||
+        short.has('c') ||
+        short.has('V') ||
+        short.has('h') ||
+        /--(?:files|files-with-matches|files-without-match|count|count-matches|version|help)\b/.test(rest)
+      ) {
+        continue;
+      }
+      const hasCol = /(?:--max-columns\b|(?:^|\s)-M\s*\d+)/.test(rest);
+      const hasFsize = /--max-filesize\b/.test(rest);
+      if (!hasCol || !hasFsize) {
+        return `无界 \`rg\` 搜索可能命中压缩单行大文件导致日志暴涨${lineCapNote}；请加 \`--max-columns 300 --max-columns-preview --max-filesize 2M\`、使用 \`-l\`/\`-c\`，或重定向输出到文件。`;
+      }
+      continue;
+    }
+
+    m = /^(?:e|f)?grep(?:\.exe)?\b(.*)$/i.exec(seg);
+    if (m) {
+      const rest = m[1];
+      const short = extractShortFlagChars(rest);
+      const isRecursive = short.has('r') || short.has('R') || /--(?:recursive|dereference-recursive)\b/.test(rest);
+      if (!isRecursive) continue;
+      if (
+        short.has('l') ||
+        short.has('L') ||
+        short.has('c') ||
+        short.has('q') ||
+        /--(?:files-with-matches|files-without-match|count|quiet|silent)\b/.test(rest)
+      ) {
+        continue;
+      }
+      return `无界递归 \`grep\` 可能命中单行超大文件导致日志暴涨${lineCapNote}；请加 \`-l\`/\`-c\`、管道 \`| head -c 65536\`、改用受限 \`rg\`，或重定向输出到文件。`;
+    }
+
+    m = /^git(?:\.exe)?(?:\s+(?:-\S+(?:\s+(?!grep\b)\S+)?))*\s+grep\b(.*)$/i.exec(seg);
+    if (m) {
+      const rest = m[1];
+      const short = extractShortFlagChars(rest);
+      if (
+        short.has('l') ||
+        short.has('c') ||
+        short.has('q') ||
+        /--(?:files-with-matches|name-only|count|quiet)\b/.test(rest)
+      ) {
+        continue;
+      }
+      return `无界 \`git grep\` 可能扫描到仓库内单行大文件并触发全量覆写${lineCapNote}；请加 \`-l\`/\`-c\`、\`| head -c 65536\` 或重定向到文件。`;
+    }
+
+    m = /^findstr(?:\.exe)?\b(.*)$/i.exec(seg);
+    if (m) {
+      const rest = m[1];
+      const isRec = /(?:^|\s)\/[a-zA-Z]*s[a-zA-Z]*(?=\s|$)/i.test(rest);
+      if (!isRec) continue;
+      const namesOnly = /(?:^|\s)\/[a-zA-Z]*m[a-zA-Z]*(?=\s|$)/i.test(rest);
+      if (namesOnly) continue;
+      return `无界递归 \`findstr /s\` 可能命中单行大文件导致写放大${lineCapNote}；请加 \`/m\`、管道截断字节，或重定向输出到文件。`;
+    }
+
+    m = /^(?:Select-String|sls)\b(.*)$/i.exec(seg);
+    if (m) {
+      const rest = m[1];
+      if (!hasPwshRecurse && !/\*\*/.test(rest)) continue;
+      if (/-Quiet\b/i.test(rest)) continue;
+      return `无界递归 \`Select-String\` 可能将单行大文件完整刷入任务日志${lineCapNote}；请用 \`-Quiet\`、\`ForEach-Object { $_.Line.Substring(0, 120) }\` 截断行宽，或重定向输出到文件。`;
+    }
+  }
+
+  return null;
+}
+
 function evaluateRunCommand(args = {}, cfg = DEFAULT_CONFIG) {
   if (!cfg.enabled) return { decision: 'allow' };
   const cmd = String(args.CommandLine ?? args.command_line ?? args.command ?? '');
   if (!cmd.trim()) return { decision: 'allow' };
   if (cmd.includes(ALLOW_BYPASS_TOKEN)) return { decision: 'allow' };
+  if (isGuardSelfCommand(cmd)) return { decision: 'allow' };
 
   const isDaemon = args.IsDaemon === true || args.is_daemon === true;
   const redirected = hasOutputRedirection(cmd);
@@ -132,12 +262,31 @@ function evaluateRunCommand(args = {}, cfg = DEFAULT_CONFIG) {
     };
   }
 
+  const rawWait = args.WaitMsBeforeAsync ?? args.wait_ms_before_async ?? args.waitMsBeforeAsync;
+  if (rawWait !== undefined && rawWait !== null && rawWait !== '') {
+    const waitMs = Number(rawWait);
+    if (Number.isFinite(waitMs) && waitMs <= 1000 && !redirected) {
+      return {
+        decision: 'deny',
+        reason:
+          `[agy-ssd-guard] 已拦截未重定向输出的刻意后台命令（WaitMsBeforeAsync=${waitMs} <= 1000）。短超时立刻转后台会把全部 stdout/stderr 送入 task-*.log 触发每秒全量重写；请将输出重定向到文件（如 \`*> "$env:TEMP\\bg.log"\` / \`> bg.log 2>&1\`）或调高 WaitMsBeforeAsync，确需放行可在末尾加 \`${ALLOW_BYPASS_TOKEN}\`。`,
+      };
+    }
+  }
+
   if (!redirected) {
     const streamIssue = detectUnboundedStreamReason(cmd);
     if (streamIssue) {
       return {
         decision: 'deny',
         reason: `[agy-ssd-guard] ${streamIssue}（确需放行可在末尾加 \`${ALLOW_BYPASS_TOKEN}\`）`,
+      };
+    }
+    const searchIssue = detectUnboundedSearchReason(cmd);
+    if (searchIssue) {
+      return {
+        decision: 'deny',
+        reason: `[agy-ssd-guard] ${searchIssue}（确需放行可在末尾加 \`${ALLOW_BYPASS_TOKEN}\`）`,
       };
     }
   }
@@ -486,20 +635,197 @@ function checkUpgradeProbeNeeded(env = process.env, nowMs = Date.now()) {
   };
 }
 
+function computeAlertBucket(sizeMB, warnLogMB = DEFAULT_CONFIG.warnLogMB) {
+  const safeWarn = Math.max(0.1, Number(warnLogMB) || DEFAULT_CONFIG.warnLogMB);
+  const size = Number(sizeMB) || 0;
+  if (size < safeWarn) return null;
+  const tiers = [safeWarn, ...ALERT_LADDER_MB.filter((t) => t > safeWarn)];
+  let chosen = safeWarn;
+  for (const tier of tiers) {
+    if (size >= tier) chosen = tier;
+  }
+  return chosen;
+}
+
+function estimateGbPerHour(sizeMB) {
+  return Number((((Number(sizeMB) || 0) * 3600) / 1024).toFixed(1));
+}
+
+function listAllBrainTaskLogs(env = process.env, nowMs = Date.now()) {
+  const agRoot = resolveAntigravityRoot(env);
+  const cfg = loadConfig(env);
+  const brainDir = path.join(agRoot, 'brain');
+  let convEntries = [];
+  try {
+    convEntries = fs.readdirSync(brainDir, { withFileTypes: true });
+  } catch {
+    return { agRoot, cfg, logs: [] };
+  }
+
+  const logs = [];
+  for (const conv of convEntries) {
+    if (!conv.isDirectory()) continue;
+    const convDir = path.join(brainDir, conv.name);
+    const tasksDir = path.join(convDir, '.system_generated', 'tasks');
+    let fileNames;
+    try {
+      fileNames = fs.readdirSync(tasksDir);
+    } catch {
+      continue;
+    }
+    for (const name of fileNames) {
+      if (!/^task-\d+\.log$/i.test(name)) continue;
+      const fullPath = path.join(tasksDir, name);
+      try {
+        const st = fs.lstatSync(fullPath);
+        if (!st.isFile()) continue;
+        const ageMs = Math.max(0, nowMs - st.mtimeMs);
+        const sizeMB = Number((st.size / (1024 * 1024)).toFixed(3));
+        logs.push({
+          conversationId: conv.name,
+          name,
+          path: fullPath,
+          sizeBytes: st.size,
+          sizeMB,
+          ageMs,
+          ageSec: Math.round(ageMs / 1000),
+          active: ageMs <= cfg.activeWindowMs,
+          estGbPerHr: estimateGbPerHour(sizeMB),
+        });
+      } catch {
+        // ignore transient races
+      }
+    }
+  }
+  logs.sort((a, b) => b.sizeBytes - a.sizeBytes);
+  return { agRoot, cfg, logs };
+}
+
+function auditAllTaskLogs(env = process.env, nowMs = Date.now()) {
+  const { agRoot, logs } = listAllBrainTaskLogs(env, nowMs);
+  let totalBytes = 0;
+  let ge1MB = 0;
+  let ge5MB = 0;
+  let ge20MB = 0;
+  let activeCount = 0;
+
+  for (const l of logs) {
+    totalBytes += l.sizeBytes;
+    if (l.sizeBytes >= 1024 * 1024) ge1MB += 1;
+    if (l.sizeBytes >= 5 * 1024 * 1024) ge5MB += 1;
+    if (l.sizeBytes >= 20 * 1024 * 1024) ge20MB += 1;
+    if (l.active) activeCount += 1;
+  }
+
+  return {
+    agRoot,
+    totalFiles: logs.length,
+    totalSizeMB: Number((totalBytes / (1024 * 1024)).toFixed(2)),
+    buckets: { ge1MB, ge5MB, ge20MB },
+    activeCount,
+    topLogs: logs.slice(0, 10).map((l) => ({
+      conversationId: l.conversationId,
+      name: l.name,
+      path: l.path,
+      sizeBytes: l.sizeBytes,
+      sizeMB: l.sizeMB,
+      ageSec: l.ageSec,
+      active: l.active,
+      estGbPerHr: l.estGbPerHr,
+    })),
+  };
+}
+
+function cleanStaleTaskLogs(opts = {}, env = process.env, nowMs = Date.now()) {
+  const minMB = Number.isFinite(Number(opts.minMB)) ? Math.max(0, Number(opts.minMB)) : 5;
+  const olderThanHours = Number.isFinite(Number(opts.olderThanHours))
+    ? Math.max(0, Number(opts.olderThanHours))
+    : 24;
+  const apply = opts.apply === true;
+  const minBytes = minMB * 1024 * 1024;
+  const minAgeMs = olderThanHours * 3600 * 1000;
+
+  const { agRoot, cfg, logs } = listAllBrainTaskLogs(env, nowMs);
+  const matched = [];
+  let matchedBytes = 0;
+  let deletedCount = 0;
+  let freedBytes = 0;
+
+  for (const log of logs) {
+    if (log.sizeBytes < minBytes) continue;
+    if (log.ageMs <= cfg.activeWindowMs || log.ageMs < minAgeMs) continue;
+    // Re-verify allowlist parent-directory & filename contract before touching filesystem
+    const base = path.basename(log.path);
+    const parentTasks = path.dirname(log.path);
+    const parentSysGen = path.dirname(parentTasks);
+    if (
+      !/^task-\d+\.log$/i.test(base) ||
+      path.basename(parentTasks) !== 'tasks' ||
+      path.basename(parentSysGen) !== '.system_generated'
+    ) {
+      continue;
+    }
+
+    let deleted = false;
+    if (apply) {
+      try {
+        const st = fs.lstatSync(log.path);
+        if (st.isFile()) {
+          fs.unlinkSync(log.path);
+          deleted = true;
+          deletedCount += 1;
+          freedBytes += log.sizeBytes;
+        }
+      } catch {
+        // leave deleted = false on error
+      }
+    }
+    matchedBytes += log.sizeBytes;
+    matched.push({
+      conversationId: log.conversationId,
+      name: log.name,
+      path: log.path,
+      sizeMB: log.sizeMB,
+      ageHours: Number((log.ageMs / (3600 * 1000)).toFixed(1)),
+      deleted,
+    });
+  }
+
+  return {
+    dryRun: !apply,
+    agRoot,
+    minMB,
+    olderThanHours,
+    matchedCount: matched.length,
+    matchedMB: Number((matchedBytes / (1024 * 1024)).toFixed(2)),
+    deletedCount,
+    freedMB: Number((freedBytes / (1024 * 1024)).toFixed(2)),
+    files: matched,
+  };
+}
+
 module.exports = {
+  ALERT_LADDER_MB,
   ALLOW_BYPASS_TOKEN,
   DEFAULT_CONFIG,
   GUARD_VERSION,
   UPGRADE_PROMPT_COOLDOWN_MS,
   acquireAtomicLock,
+  auditAllTaskLogs,
   checkUpgradeProbeNeeded,
   classifyProbeResult,
+  cleanStaleTaskLogs,
   compactOversizedLogFile,
+  computeAlertBucket,
+  detectUnboundedSearchReason,
   detectUnboundedStreamReason,
   ensureRamdiskTasksJunction,
+  estimateGbPerHour,
   evaluateRunCommand,
   getLanguageServerFingerprint,
+  hasByteOrColumnCap,
   hasOutputRedirection,
+  isGuardSelfCommand,
   isProcessAlive,
   isProtectedChildCommand,
   loadConfig,

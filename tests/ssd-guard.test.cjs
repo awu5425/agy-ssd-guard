@@ -9,9 +9,13 @@ const test = require('node:test');
 
 const {
   GUARD_VERSION,
+  auditAllTaskLogs,
   classifyProbeResult,
+  cleanStaleTaskLogs,
   compactOversizedLogFile,
+  computeAlertBucket,
   ensureRamdiskTasksJunction,
+  estimateGbPerHour,
   evaluateRunCommand,
   getLanguageServerFingerprint,
   hasOutputRedirection,
@@ -363,4 +367,245 @@ test('Upgrade auto-probe triggers once on lsFingerprint change, honors cooldown,
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('Layer 1 WaitMsBeforeAsync <= 1000 gate blocks unredirected bg launches and exempts self probes', () => {
+  const blockedBg = evaluateRunCommand({
+    CommandLine: 'python train.py --epochs 50',
+    WaitMsBeforeAsync: 500,
+  });
+  assert.equal(blockedBg.decision, 'deny');
+  assert.match(blockedBg.reason, /WaitMsBeforeAsync=500/);
+
+  assert.equal(
+    evaluateRunCommand({
+      CommandLine: 'python train.py --epochs 50 > train.log 2>&1',
+      WaitMsBeforeAsync: 500,
+    }).decision,
+    'allow'
+  );
+
+  assert.equal(
+    evaluateRunCommand({
+      CommandLine: 'python train.py --epochs 50',
+      WaitMsBeforeAsync: 5000,
+    }).decision,
+    'allow'
+  );
+
+  assert.equal(
+    evaluateRunCommand({
+      CommandLine: 'node "C:/plugins/agy-ssd-guard/src/upgrade-probe.cjs" --run-probe',
+      WaitMsBeforeAsync: 500,
+    }).decision,
+    'allow'
+  );
+  assert.equal(
+    evaluateRunCommand({
+      CommandLine: 'node src/hook-entry.cjs --status',
+      WaitMsBeforeAsync: 500,
+    }).decision,
+    'allow'
+  );
+});
+
+test('Layer 1 recursive search gate blocks unbounded & line-only-capped searches, allows bounded or quoted ones', () => {
+  const deniedCmds = [
+    'rg foo',
+    'grep -rn foo .',
+    'git grep foo',
+    'findstr /s foo *',
+    'Get-ChildItem -Recurse | Select-String foo',
+  ];
+  for (const cmd of deniedCmds) {
+    assert.equal(
+      evaluateRunCommand({ CommandLine: cmd }).decision,
+      'deny',
+      `expected deny for unbounded search: ${cmd}`
+    );
+  }
+
+  const headLineOnly = evaluateRunCommand({ CommandLine: 'grep -r foo . | head -n 60' });
+  assert.equal(headLineOnly.decision, 'deny');
+  assert.match(headLineOnly.reason, /head -n/);
+  assert.match(headLineOnly.reason, /JSON/);
+
+  const allowedCmds = [
+    'rg --max-columns 300 --max-filesize 2M foo',
+    'rg -l foo',
+    'grep -rl foo .',
+    'grep -r foo . | head -c 65536',
+    'git grep -n foo | cut -c 1-200',
+    'git grep -l foo',
+    'findstr /s /m foo *',
+    'Get-ChildItem -Recurse | Select-String foo -Quiet',
+    'Get-ChildItem -Recurse | Select-String foo | ForEach-Object { $_.Line.Substring(0, 120) }',
+    'rg foo > out.txt',
+    'git commit -m "fix grep -r and rg"',
+  ];
+  for (const cmd of allowedCmds) {
+    assert.equal(
+      evaluateRunCommand({ CommandLine: cmd }).decision,
+      'allow',
+      `expected allow for bounded/safe search: ${cmd}`
+    );
+  }
+});
+
+test('Layer 2 PreInvocation uses tiered ladder with GB/hr estimate, deduplicates same tier, and escalates cleanly', () => {
+  assert.equal(computeAlertBucket(9.9, 10), null);
+  assert.equal(computeAlertBucket(10.0, 10), 10);
+  assert.equal(computeAlertBucket(24.5, 10), 20);
+  assert.equal(estimateGbPerHour(32), 112.5);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ssd-guard-tier-'));
+  try {
+    const agRoot = path.join(tmpRoot, 'ag');
+    const dataDir = path.join(agRoot, 'agy-ssd-guard');
+    const convDir = path.join(agRoot, 'brain', 'conv-tier-1');
+    const tasksDir = path.join(convDir, '.system_generated', 'tasks');
+    fs.mkdirSync(tasksDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'watchdog.pid.json'),
+      JSON.stringify({ pid: process.pid, version: GUARD_VERSION })
+    );
+
+    const logFile = path.join(tasksDir, 'task-42.log');
+    fs.writeFileSync(logFile, Buffer.alloc(10 * 1024 * 1024, 0x41));
+
+    const env = {
+      ...process.env,
+      AGY_SSD_GUARD_AG_ROOT: agRoot,
+      AGY_SSD_GUARD_DATA_DIR: dataDir,
+      AGY_SSD_GUARD_WARN_MB: '10',
+      AGY_SSD_GUARD_MAX_MB: '64',
+    };
+
+    const at10MB = dispatchHookPayload(
+      { hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'conv-tier-1', artifactDirectoryPath: convDir },
+      env
+    );
+    assert.equal(at10MB.injectSteps.length, 1);
+    const msg10 = at10MB.injectSteps[0].systemMessage.systemMessage;
+    assert.match(msg10, /GB\/hr/);
+    assert.match(msg10, /10 MB/);
+    assert.equal(at10MB.injectSteps[0].systemMessage.metadata, undefined);
+    assert.equal(at10MB.terminationBehavior, undefined);
+
+    // Grow to 15 MB (same 10 MB bucket) -> deduplicated
+    fs.writeFileSync(logFile, Buffer.alloc(15 * 1024 * 1024, 0x41));
+    assert.deepEqual(
+      dispatchHookPayload(
+        { hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'conv-tier-1', artifactDirectoryPath: convDir },
+        env
+      ),
+      {}
+    );
+
+    // Cross 20 MB tier -> escalates
+    fs.writeFileSync(logFile, Buffer.alloc(21 * 1024 * 1024, 0x42));
+    const at21MB = dispatchHookPayload(
+      { hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'conv-tier-1', artifactDirectoryPath: convDir },
+      env
+    );
+    assert.equal(at21MB.injectSteps.length, 1);
+    assert.match(at21MB.injectSteps[0].systemMessage.systemMessage, /20 MB/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('auditAllTaskLogs and cleanStaleTaskLogs preserve DBs/transcripts/active logs and delete only stale oversized task logs', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ssd-guard-audit-'));
+  try {
+    const agRoot = path.join(tmpRoot, 'ag');
+    const dataDir = path.join(agRoot, 'agy-ssd-guard');
+    const convA = path.join(agRoot, 'brain', 'conv-a');
+    const tasksA = path.join(convA, '.system_generated', 'tasks');
+    const convDirDb = path.join(agRoot, 'conversations');
+    fs.mkdirSync(tasksA, { recursive: true });
+    fs.mkdirSync(convDirDb, { recursive: true });
+
+    const staleBig = path.join(tasksA, 'task-101.log');
+    const staleSmall = path.join(tasksA, 'task-102.log');
+    const activeBig = path.join(tasksA, 'task-103.log');
+    const nonMatching = path.join(tasksA, 'notes.log');
+    const transcript = path.join(convA, 'transcript.jsonl');
+    const stateDb = path.join(convA, 'state.vscdb');
+    const convDb = path.join(convDirDb, 'main.db');
+
+    fs.writeFileSync(staleBig, Buffer.alloc(6 * 1024 * 1024, 0x41));
+    fs.writeFileSync(staleSmall, Buffer.alloc(1 * 1024 * 1024, 0x42));
+    fs.writeFileSync(activeBig, Buffer.alloc(7 * 1024 * 1024, 0x43));
+    fs.writeFileSync(nonMatching, Buffer.alloc(6 * 1024 * 1024, 0x44));
+    fs.writeFileSync(transcript, 'keep-transcript');
+    fs.writeFileSync(stateDb, 'keep-vscdb');
+    fs.writeFileSync(convDb, 'keep-conv-db');
+
+    const nowMs = Date.now();
+    const oldTime = new Date(nowMs - 48 * 3600 * 1000);
+    fs.utimesSync(staleBig, oldTime, oldTime);
+    fs.utimesSync(staleSmall, oldTime, oldTime);
+    fs.utimesSync(nonMatching, oldTime, oldTime);
+
+    let symlinkCreated = false;
+    const linkLog = path.join(tasksA, 'task-999.log');
+    try {
+      fs.symlinkSync(nonMatching, linkLog, 'file');
+      symlinkCreated = true;
+    } catch {
+      // Unprivileged Windows without Developer Mode may forbid file symlinks
+    }
+
+    const env = { ...process.env, AGY_SSD_GUARD_AG_ROOT: agRoot, AGY_SSD_GUARD_DATA_DIR: dataDir };
+    const audit = auditAllTaskLogs(env, nowMs);
+    assert.equal(audit.totalFiles, 3);
+    assert.equal(audit.buckets.ge5MB, 2);
+    assert.equal(audit.buckets.ge1MB, 3);
+    assert.equal(audit.activeCount, 1);
+    assert.ok(audit.topLogs[0].estGbPerHr > 0);
+
+    // Dry run default must NOT delete anything
+    const dryRun = cleanStaleTaskLogs({ minMB: 5, olderThanHours: 24 }, env, nowMs);
+    assert.equal(dryRun.dryRun, true);
+    assert.equal(dryRun.matchedCount, 1);
+    assert.equal(dryRun.deletedCount, 0);
+    assert.equal(fs.existsSync(staleBig), true);
+
+    // Apply deletes ONLY staleBig
+    const applied = cleanStaleTaskLogs({ minMB: 5, olderThanHours: 24, apply: true }, env, nowMs);
+    assert.equal(applied.dryRun, false);
+    assert.equal(applied.matchedCount, 1);
+    assert.equal(applied.deletedCount, 1);
+    assert.equal(fs.existsSync(staleBig), false);
+    assert.equal(fs.existsSync(staleSmall), true);
+    assert.equal(fs.existsSync(activeBig), true);
+    assert.equal(fs.existsSync(nonMatching), true);
+    assert.equal(fs.existsSync(transcript), true);
+    assert.equal(fs.existsSync(stateDb), true);
+    assert.equal(fs.existsSync(convDb), true);
+    if (symlinkCreated) {
+      assert.equal(fs.lstatSync(linkLog).isSymbolicLink(), true);
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Manifests, hooks.json, and /agy-ssd-guard skill satisfy schema and version alignment', () => {
+  const rootDir = path.join(__dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  const plugin = JSON.parse(fs.readFileSync(path.join(rootDir, 'plugin.json'), 'utf8'));
+  const hooks = JSON.parse(fs.readFileSync(path.join(rootDir, 'hooks.json'), 'utf8'));
+  const skillPath = path.join(rootDir, 'skills', 'agy-ssd-guard', 'SKILL.md');
+
+  assert.equal(pkg.version, GUARD_VERSION);
+  assert.equal(plugin.version, GUARD_VERSION);
+  assert.match(plugin.$schema, /antigravity\.google\/schemas/);
+  assert.equal(Array.isArray(plugin.suggestedPrompts) && plugin.suggestedPrompts.length >= 2, true);
+  assert.ok(hooks['agy-ssd-guard']?.SessionStart);
+  assert.ok(hooks['agy-ssd-guard']?.PreInvocation);
+  assert.ok(hooks['agy-ssd-guard']?.PreToolUse);
+  assert.equal(fs.existsSync(skillPath), true);
 });

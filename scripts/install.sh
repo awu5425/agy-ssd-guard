@@ -11,11 +11,34 @@ WARN_MB=10
 MAX_MB=32
 HARD_CAP_MB=96
 RAMDISK_DIR=""
+MIN_MB=5
+OLDER_THAN_HOURS=24
+APPLY_FLAG=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --status)
       ACTION="status"
+      shift
+      ;;
+    --audit)
+      ACTION="audit"
+      shift
+      ;;
+    --clean-stale)
+      ACTION="clean-stale"
+      shift
+      ;;
+    --min-mb)
+      MIN_MB="${2:?Missing value for --min-mb}"
+      shift 2
+      ;;
+    --older-than-hours)
+      OLDER_THAN_HOURS="${2:?Missing value for --older-than-hours}"
+      shift 2
+      ;;
+    --apply)
+      APPLY_FLAG="--apply"
       shift
       ;;
     --uninstall)
@@ -46,31 +69,42 @@ while [[ $# -gt 0 ]]; do
 done
 
 HOOK_ENTRY="${DEST_DIR}/src/hook-entry.cjs"
+ACTIVE_ENTRY="$HOOK_ENTRY"
+if [[ ! -f "$ACTIVE_ENTRY" ]]; then
+  ACTIVE_ENTRY="${REPO_ROOT}/src/hook-entry.cjs"
+fi
 
 if [[ "$ACTION" == "status" ]]; then
-  if [[ -f "$HOOK_ENTRY" ]]; then
-    exec node "$HOOK_ENTRY" --status
+  exec node "$ACTIVE_ENTRY" --status
+fi
+
+if [[ "$ACTION" == "audit" ]]; then
+  exec node "$ACTIVE_ENTRY" --audit
+fi
+
+if [[ "$ACTION" == "clean-stale" ]]; then
+  if [[ -n "$APPLY_FLAG" ]]; then
+    exec node "$ACTIVE_ENTRY" --clean-stale --min-mb "$MIN_MB" --older-than-hours "$OLDER_THAN_HOURS" --apply
   else
-    exec node "${REPO_ROOT}/src/hook-entry.cjs" --status
+    exec node "$ACTIVE_ENTRY" --clean-stale --min-mb "$MIN_MB" --older-than-hours "$OLDER_THAN_HOURS"
   fi
 fi
 
 if [[ "$ACTION" == "uninstall" ]]; then
-  if [[ -f "$HOOK_ENTRY" ]]; then
-    node "$HOOK_ENTRY" --stop || true
-  elif [[ -f "${REPO_ROOT}/src/hook-entry.cjs" ]]; then
-    node "${REPO_ROOT}/src/hook-entry.cjs" --stop || true
+  if [[ -f "$ACTIVE_ENTRY" ]]; then
+    node "$ACTIVE_ENTRY" --stop || true
   fi
   rm -rf "$DEST_DIR"
   echo "Removed plugin directory: $DEST_DIR"
   exit 0
 fi
 
-mkdir -p "${DEST_DIR}/src" "${DEST_DIR}/rules" "$DATA_DIR"
+mkdir -p "${DEST_DIR}/src" "${DEST_DIR}/rules" "${DEST_DIR}/skills/agy-ssd-guard" "$DATA_DIR"
 cp -f "${REPO_ROOT}/plugin.json" "${DEST_DIR}/plugin.json"
 cp -f "${REPO_ROOT}/hooks.json" "${DEST_DIR}/hooks.json"
 cp -f "${REPO_ROOT}/README.md" "${DEST_DIR}/README.md"
 cp -f "${REPO_ROOT}/rules/AGENTS.md" "${DEST_DIR}/rules/AGENTS.md"
+cp -f "${REPO_ROOT}/skills/agy-ssd-guard/SKILL.md" "${DEST_DIR}/skills/agy-ssd-guard/SKILL.md"
 cp -f "${REPO_ROOT}/src/guard-core.cjs" "${DEST_DIR}/src/guard-core.cjs"
 cp -f "${REPO_ROOT}/src/hook-entry.cjs" "${DEST_DIR}/src/hook-entry.cjs"
 cp -f "${REPO_ROOT}/src/upgrade-probe.cjs" "${DEST_DIR}/src/upgrade-probe.cjs"

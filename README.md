@@ -2,6 +2,7 @@
 
 **Zero-dependency, zero-binary-patch 3+1 layer active defense against Google Antigravity's background `task-*.log` $O(N^2)$ SSD write amplification.**
 
+[![CI](https://github.com/awu5425/agy-ssd-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/awu5425/agy-ssd-guard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/Node.js-%3E%3D20-green.svg)](https://nodejs.org/)
 
@@ -41,16 +42,24 @@ Uses only official Antigravity customization hooks (`plugin.json`, `hooks.json`,
 
 | Layer | Hook / Runtime | What It Does | Defaults |
 | :--- | :--- | :--- | :--- |
-| **Layer 1: Stream & Daemon Gate** | `PreToolUse` (`.*command.*`) | Denies `IsDaemon: true` commands and unbounded stream commands (`adb logcat` without `-d`/`-t`, `docker`/`kubectl`/`podman logs -f`, `tail -f`, `Get-Content -Wait`) unless output is redirected to a file/null sink. Ignores quoted comparisons (e.g. `x > 0`) and bare `2>&1` merges. | Escape token: `# ssd-guard: allow` |
-| **Layer 2: Bloat Warn & Upgrade Auto-Probe** | `PreInvocation` (`invocationNum == 0`) | 1) Warns the agent once per size bucket when an active `task-*.log` crosses `warnLogMB`.<br>2) Runs a `~0.2 ms` `fs.statSync` (`size:mtimeMs`) check on `language_server` binary; if Antigravity upgrades or hotfixes, auto-triggers a 1st-turn `2.0 MB + 5-tick` probe (`src/upgrade-probe.cjs`) with a 10-minute cooldown and writes `checked-version.json`. | `warnLogMB = 10`, `autoProbeOnUpgrade = true` |
+| **Layer 1: Daemon, Background & Search Gate** | `PreToolUse` (`.*command.*`) | 1) Denies unredirected `IsDaemon: true` commands and `WaitMsBeforeAsync <= 1000` background launches.<br>2) Denies unbounded streams (`adb logcat` without `-d`/`-t`, `docker`/`kubectl`/`podman logs -f`, `tail -f`, `Get-Content -Wait`).<br>3) Denies unbounded recursive searches (`rg`, `grep -r`, `git grep`, `findstr /s`, recursive `Select-String`) lacking byte/column caps (`--max-columns`, `head -c`, `Substring`) — warning that line-count limits like `head -n` fail on single-line 245 MB minified JSON bundles. Ignores quoted strings, comparisons (`x > 0`), bare `2>&1`, and `agy-ssd-guard` self-commands. | Escape token: `# ssd-guard: allow` |
+| **Layer 2: Tiered Warn & Upgrade Auto-Probe** | `PreInvocation` (`invocationNum == 0`) | 1) Fires debounced tiered warnings (`10 / 20 / 32 / 50 / 100+ MB` ladder anchored at `warnLogMB`) with estimated **GB/hr** SSD write burn rate when an active `task-*.log` grows.<br>2) Runs a `~0.2 ms` `fs.statSync` (`size:mtimeMs`) check on `language_server` binary; if Antigravity upgrades or hotfixes, auto-triggers a 1st-turn `2.0 MB + 5-tick` probe (`src/upgrade-probe.cjs`) with a 10-minute cooldown and writes `checked-version.json`. | `warnLogMB = 10`, `autoProbeOnUpgrade = true` |
 | **Layer 3: Detached Watchdog Circuit Breaker** | `SessionStart` / `--ensure` (`watchdog-daemon.cjs`) | Polls active `task-*.log` metadata (`stat` only — **0 bytes written while idle**) every `3s` and auto-exits within `30s` after `language_server` exits. On Windows, detaches from short-lived `KILL_ON_JOB_CLOSE` Job Objects via `Win32_Process.Create`. When a file exceeds `maxLogMB` and keeps rewriting, kills **only the matching runaway shell child tree** (`MCP servers`, `sidecars`, and IDE are protected), waits `1.8s`, and compacts the file to head + banner + tail (`~512 KB`). | `maxLogMB = 32`, `hardCapMB = 96`, `pollIntervalMs = 3000`, keep `256 KB` head + `256 KB` tail |
 | **Layer +1 (Optional): RAMDisk Routing** | `SessionStart` | If `ramdiskTasksDir` is configured (e.g. `R:\agy-tasks`), creates an unprivileged NTFS Junction (or symlink) from `<artifactDir>/.system_generated/tasks` to RAMDisk while keeping `conversations/*.db` safely on SSD. | Off (`ramdiskTasksDir = ""`) |
 
 ---
 
-## Quick Start
+## Quick Start & Audit CLI
 
-### Windows (PowerShell 5.1+)
+### Option 1: Antigravity CLI Plugin Install
+
+```bash
+agy plugin install https://github.com/awu5425/agy-ssd-guard
+```
+
+Also bundles the `/agy-ssd-guard` skill ([`skills/agy-ssd-guard/SKILL.md`](skills/agy-ssd-guard/SKILL.md)) for interactive status checks, task-log audits, stale log cleanup, and manual probe runs.
+
+### Option 2: Windows (PowerShell 5.1+) — Installs Plugin & Starts Detached Watchdog
 
 ```powershell
 git clone https://github.com/awu5425/agy-ssd-guard.git
@@ -64,9 +73,15 @@ cd agy-ssd-guard
 
 # Check live watchdog PID, config, checked Antigravity version, and incident count
 .\scripts\install.ps1 -Status
+
+# Read-only audit across all conversations (sizes, active count, projected GB/hr)
+.\scripts\install.ps1 -Audit
+
+# Safe dry-run cleanup of stale inactive task-*.log files (>= 5 MB, > 24h old); add -Apply to delete
+.\scripts\install.ps1 -CleanStale -MinMB 5 -OlderThanHours 24
 ```
 
-### macOS / Linux (Bash)
+### Option 3: macOS / Linux (Bash)
 
 ```bash
 git clone https://github.com/awu5425/agy-ssd-guard.git
@@ -75,11 +90,13 @@ cd agy-ssd-guard
 chmod +x scripts/install.sh
 ./scripts/install.sh
 
-# Check status
+# Check status, read-only audit, or dry-run stale cleanup
 ./scripts/install.sh --status
+./scripts/install.sh --audit
+./scripts/install.sh --clean-stale --min-mb 5 --older-than-hours 24
 ```
 
-> **Note**: Antigravity binds `hooks.json` when a conversation starts. Existing open conversations are immediately protected by the Layer 3 background watchdog; new conversations and subagents activate all 3 layers.
+> **Note**: Antigravity binds `hooks.json` when a conversation starts. Existing open conversations are immediately protected by the Layer 3 background watchdog; new conversations and subagents activate all 3 layers. `./scripts/install.ps1` (or `install.sh`) is recommended if you want the background watchdog started immediately on install.
 
 ---
 
@@ -144,7 +161,7 @@ npm test
 node --test tests/ssd-guard.test.cjs
 ```
 
-All 9 isolated unit and integration tests run inside temporary directories without touching real `~/.gemini` state.
+All 14 isolated unit and integration tests run inside temporary directories without touching real `~/.gemini` state.
 
 ## License
 

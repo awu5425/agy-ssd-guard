@@ -6,8 +6,12 @@ const path = require('node:path');
 const {
   GUARD_VERSION,
   acquireAtomicLock,
+  auditAllTaskLogs,
   checkUpgradeProbeNeeded,
+  cleanStaleTaskLogs,
+  computeAlertBucket,
   ensureRamdiskTasksJunction,
+  estimateGbPerHour,
   evaluateRunCommand,
   isProcessAlive,
   loadConfig,
@@ -179,18 +183,17 @@ function handlePreInvocation(payload, env = process.env) {
       );
     }
 
-    // 2. Warn about active bloated logs (>= warnLogMB) before they hit hard circuit breaker
-    const warnBytes = cfg.warnLogMB * 1024 * 1024;
+    // 2. Warn about active bloated logs (>= warnLogMB) using tiered severity ladder + GB/hr burn estimate
     const logs = scanConversationTaskLogs(artifactDir);
     for (const log of logs) {
-      if (log.sizeBytes >= warnBytes && log.ageMs <= cfg.activeWindowMs) {
-        // Bucket every 10 MB so we warn once at 10MB, once at 20MB, etc., without spamming
-        const bucket = Math.floor(log.sizeMB / Math.max(5, cfg.warnLogMB));
-        if (state.warnedBuckets[log.name] !== bucket) {
+      if (log.ageMs <= cfg.activeWindowMs) {
+        const bucket = computeAlertBucket(log.sizeMB, cfg.warnLogMB);
+        if (bucket !== null && state.warnedBuckets[log.name] !== bucket) {
           state.warnedBuckets[log.name] = bucket;
           stateDirty = true;
+          const gbHr = estimateGbPerHour(log.sizeMB);
           sysNotices.push(
-            `[agy-ssd-guard 写放大预警] 当前会话活跃后台日志 ${log.name} 已达 ${log.sizeMB} MB（超过 ${cfg.warnLogMB} MB 预警线），正在触发每秒全量重写（达 ${cfg.maxLogMB} MB 将自动熔断杀进程）。如非必要请立即调用 manage_task(Action: "kill") 终止该后台任务，改用文件重定向输出，并在回复中简短提示用户。`
+            `[agy-ssd-guard 写放大预警] 当前会话活跃后台日志 ${log.name} 已达 ${log.sizeMB} MB（持续每秒全量覆写估算 ~${gbHr} GB/hr，已触发 ${bucket} MB 预警阶梯；达 ${cfg.maxLogMB} MB 将自动熔断杀进程）。如非必要请立即调用 manage_task(Action: "kill") 终止该后台任务，改用文件重定向输出，并在回复中简短提示用户。`
           );
         }
       }
@@ -333,10 +336,30 @@ function readStdinAsync(timeoutMs = 1200, maxBytes = 256 * 1024) {
   });
 }
 
+function parseFlagNum(argv, flag, fallback) {
+  const idx = argv.indexOf(flag);
+  if (idx !== -1 && argv[idx + 1] !== undefined) {
+    const n = Number(argv[idx + 1]);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return fallback;
+}
+
 async function runCliOrHook() {
   const argv = process.argv.slice(2);
   if (argv.includes('--status')) {
     process.stdout.write(`${JSON.stringify(getWatchdogStatus(), null, 2)}\n`);
+    return;
+  }
+  if (argv.includes('--audit')) {
+    process.stdout.write(`${JSON.stringify(auditAllTaskLogs(), null, 2)}\n`);
+    return;
+  }
+  if (argv.includes('--clean-stale')) {
+    const minMB = parseFlagNum(argv, '--min-mb', 5);
+    const olderThanHours = parseFlagNum(argv, '--older-than-hours', 24);
+    const apply = argv.includes('--apply');
+    process.stdout.write(`${JSON.stringify(cleanStaleTaskLogs({ minMB, olderThanHours, apply }), null, 2)}\n`);
     return;
   }
   if (argv.includes('--stop')) {
