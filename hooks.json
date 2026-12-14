@@ -1,0 +1,31 @@
+{
+  "agy-ssd-guard": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node -e \"var f=require('fs'),p=require('path'),o=require('os'),e=process.env,h=o.homedir(),hit=0;for(var d of[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,p.join(h,'.gemini','config','plugins','agy-ssd-guard'),'.']){if(d){var s=p.resolve(d,'src','hook-entry.cjs');if(f.existsSync(s)){hit=1;require(s).runCliOrHook();break;}}}if(!hit)process.stdout.write('{}')\"",
+        "timeout": 8
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node -e \"var f=require('fs'),p=require('path'),o=require('os'),e=process.env,h=o.homedir(),hit=0;for(var d of[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,p.join(h,'.gemini','config','plugins','agy-ssd-guard'),'.']){if(d){var s=p.resolve(d,'src','hook-entry.cjs');if(f.existsSync(s)){hit=1;require(s).runCliOrHook();break;}}}if(!hit)process.stdout.write('{}')\"",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": ".*command.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"var f=require('fs'),p=require('path'),o=require('os'),e=process.env,h=o.homedir(),hit=0;for(var d of[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,p.join(h,'.gemini','config','plugins','agy-ssd-guard'),'.']){if(d){var s=p.resolve(d,'src','hook-entry.cjs');if(f.existsSync(s)){hit=1;require(s).runCliOrHook();break;}}}if(!hit)process.stdout.write(JSON.stringify({decision:'allow'}))\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "agy-ssd-guard",
+  "version": "0.2.0",
+  "description": "Proactive 3+1 layer defense against Google Antigravity background task-*.log O(N^2) SSD write amplification.",
+  "license": "MIT",
+  "private": false,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/ssd-guard.test.cjs",
+    "status": "node src/hook-entry.cjs --status"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/awu5425/agy-ssd-guard.git"
+  },
+  "keywords": [
+    "antigravity",
+    "ssd",
+    "write-amplification",
+    "hooks",
+    "watchdog"
+  ]
+}
