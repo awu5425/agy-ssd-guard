@@ -804,6 +804,34 @@ function cleanStaleTaskLogs(opts = {}, env = process.env, nowMs = Date.now()) {
   };
 }
 
+function parsePosixPsOutput(output) {
+  if (typeof output !== 'string' || !output.trim()) return [];
+  const rows = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const m = line.match(/^(\d+)\s+(\d+)\s+(.+)$/);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const ppid = Number(m[2]);
+    const commandLine = m[3].trim();
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(ppid) || ppid < 0) continue;
+    const firstTok = (commandLine.split(/\s+/)[0] || '').replace(/^-+/, '');
+    let name = path.posix.basename(firstTok);
+    if (commandLine.includes('language_server')) {
+      name = 'language_server';
+    }
+    rows.push({
+      pid,
+      ppid,
+      name,
+      creationMs: 0,
+      commandLine,
+    });
+  }
+  return rows;
+}
+
 module.exports = {
   ALERT_LADDER_MB,
   ALLOW_BYPASS_TOKEN,
@@ -829,6 +857,7 @@ module.exports = {
   isProcessAlive,
   isProtectedChildCommand,
   loadConfig,
+  parsePosixPsOutput,
   readAntigravityAppVersion,
   readJsonQuiet,
   resolveAntigravityInstallDir,

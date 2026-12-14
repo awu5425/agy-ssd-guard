@@ -20,6 +20,7 @@ const {
   getLanguageServerFingerprint,
   hasOutputRedirection,
   isProcessAlive,
+  parsePosixPsOutput,
   selectRunawayChildProcess,
 } = require('../src/guard-core.cjs');
 const { dispatchHookPayload } = require('../src/hook-entry.cjs');
@@ -182,6 +183,7 @@ test('Layer 3 Watchdog daemon kills isolated runaway child shell and compacts bl
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ssd-guard-e2e-'));
   let runawayChild = null;
   let daemonProc = null;
+  let childExited = false;
   try {
     const agRoot = path.join(tmpRoot, 'ag');
     const dataDir = path.join(agRoot, 'agy-ssd-guard');
@@ -190,10 +192,12 @@ test('Layer 3 Watchdog daemon kills isolated runaway child shell and compacts bl
     fs.mkdirSync(tasksDir, { recursive: true });
     const logPath = path.join(tasksDir, 'task-77.log');
 
-    // Spawn a dummy runaway shell child whose parent is THIS test process (simulated language_server)
+    // Spawn a dummy runaway shell child whose parent is THIS test process (simulated language_server).
+    // On POSIX, use `; echo done` to defeat macOS bash tail-call `exec` into `sleep`, and `detached: true` for group kill.
     runawayChild = process.platform === 'win32'
       ? spawn('powershell.exe', ['-NoProfile', '-Command', 'Start-Sleep -Seconds 60'], { windowsHide: true })
-      : spawn('sh', ['-c', 'sleep 60']);
+      : spawn('sh', ['-c', 'sleep 60; echo done'], { detached: true, stdio: 'ignore' });
+    runawayChild.once('exit', () => { childExited = true; });
     assert.ok(runawayChild.pid > 0);
 
     // Seed initial 2.2 MB log file
@@ -230,11 +234,16 @@ test('Layer 3 Watchdog daemon kills isolated runaway child shell and compacts bl
       await new Promise((r) => setTimeout(r, 300));
     }
 
-    assert.equal(isProcessAlive(runawayChild.pid), false, 'runaway child process should be terminated');
     assert.equal(fs.existsSync(incidentsPath), true, 'incident record should be written');
     const incident = JSON.parse(fs.readFileSync(incidentsPath, 'utf8').trim().split(/\r?\n/)[0]);
-    assert.equal(incident.killedPid, runawayChild.pid);
+    assert.equal(incident.killedPid, runawayChild.pid, `unexpected incident: ${JSON.stringify(incident)}`);
     assert.equal(incident.compacted, true);
+
+    // Allow libuv a moment to reap SIGCHLD so XNU zombie processes clear before liveness check
+    for (let i = 0; i < 10 && !childExited && isProcessAlive(runawayChild.pid); i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(childExited || !isProcessAlive(runawayChild.pid), true, 'runaway child process should be terminated');
 
     const compactedSize = fs.statSync(logPath).size;
     assert.ok(compactedSize < 200 * 1024, `expected compacted size < 200KB, got ${compactedSize}`);
@@ -242,8 +251,11 @@ test('Layer 3 Watchdog daemon kills isolated runaway child shell and compacts bl
     if (daemonProc && isProcessAlive(daemonProc.pid)) {
       try { process.kill(daemonProc.pid); } catch { /* ignore */ }
     }
-    if (runawayChild && isProcessAlive(runawayChild.pid)) {
-      try { process.kill(runawayChild.pid); } catch { /* ignore */ }
+    if (runawayChild && !childExited && isProcessAlive(runawayChild.pid)) {
+      if (process.platform !== 'win32') {
+        try { process.kill(-runawayChild.pid, 'SIGKILL'); } catch { /* ignore */ }
+      }
+      try { process.kill(runawayChild.pid, 'SIGKILL'); } catch { /* ignore */ }
     }
     await new Promise((r) => setTimeout(r, 300));
     fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -608,4 +620,26 @@ test('Manifests, hooks.json, and /agy-ssd-guard skill satisfy schema and version
   assert.ok(hooks['agy-ssd-guard']?.PreInvocation);
   assert.ok(hooks['agy-ssd-guard']?.PreToolUse);
   assert.equal(fs.existsSync(skillPath), true);
+});
+
+test('parsePosixPsOutput handles macOS /bin/sh paths, login shells, and space-containing .app paths', () => {
+  const sample = [
+    '  101     1 /Applications/Google Antigravity.app/Contents/Resources/bin/language_server --stdio',
+    '  202   101 /bin/sh -c sleep 60; echo done',
+    '  203   101 -zsh',
+    '  204   101 /opt/homebrew/bin/node /Users/dev/mcp-server.mjs',
+  ].join('\n');
+
+  const rows = parsePosixPsOutput(sample);
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].name, 'language_server');
+  assert.equal(rows[1].name, 'sh');
+  assert.equal(rows[2].name, 'zsh');
+  assert.equal(rows[3].name, 'node');
+
+  assert.equal(selectRunawayChildProcess(rows.slice(1), 0, ''), null);
+  const byHint = selectRunawayChildProcess(rows.slice(1), 0, 'sleep 60; echo done');
+  assert.equal(byHint?.pid, 202);
+  const singleShell = selectRunawayChildProcess([rows[1], rows[3]], 0, '');
+  assert.equal(singleShell?.pid, 202);
 });

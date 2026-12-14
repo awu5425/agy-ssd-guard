@@ -8,6 +8,7 @@ const {
   compactOversizedLogFile,
   isProcessAlive,
   loadConfig,
+  parsePosixPsOutput,
   resolveAntigravityRoot,
   resolveGuardDataDir,
   selectRunawayChildProcess,
@@ -58,29 +59,14 @@ function queryHostAndChildren(explicitParentPid = 0) {
 
   // POSIX fallback (macOS / Linux)
   try {
-    const out = execFileSync('ps', ['-eo', 'pid=,ppid=,comm=,args='], {
+    const out = execFileSync('ps', ['-eo', 'pid=,ppid=,args='], {
       encoding: 'utf8',
       timeout: 5000,
     });
-    const rows = out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const m = line.match(/^(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/);
-        if (!m) return null;
-        return {
-          pid: Number(m[1]),
-          ppid: Number(m[2]),
-          name: path.basename(m[3]),
-          creationMs: 0,
-          commandLine: m[4] || m[3],
-        };
-      })
-      .filter(Boolean);
+    const rows = parsePosixPsOutput(out);
     const lsPids = explicitParentPid > 0
       ? [explicitParentPid]
-      : rows.filter((r) => r.name.includes('language_server')).map((r) => r.pid);
+      : rows.filter((r) => r.name.includes('language_server') || r.commandLine.includes('language_server')).map((r) => r.pid);
     const lsSet = new Set(lsPids);
     return {
       lsPids,
