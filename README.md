@@ -163,6 +163,11 @@ node --test tests/ssd-guard.test.cjs
 
 All 14 isolated unit and integration tests run inside temporary directories without touching real `~/.gemini` state.
 
+## Acknowledgements
+
+- [Google AI Developers Forum #208954 (*Antigravity is about to kill my SSD*)](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954) for first documenting and forensically reporting the `LogProgress` full-buffer `task-*.log` overwrite defect.
+- [Eric Rolph (`eric-rolph/antigravity-ssd-guard`, MIT)](https://github.com/eric-rolph/antigravity-ssd-guard) for his parallel community mitigation, which directly inspired `v0.3.0`'s unbounded recursive search / single-line minified JSON gate, `WaitMsBeforeAsync <= 1000` background launch gate, tiered `GB/hr` wear estimates, read-only audit / stale-log cleanup CLI, and native `plugin.json` packaging.
+
 ## License
 
 [MIT](LICENSE)

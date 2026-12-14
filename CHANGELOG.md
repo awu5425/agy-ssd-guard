@@ -12,6 +12,10 @@ All notable changes to `agy-ssd-guard` are documented in this file.
 - **Full Antigravity plugin packaging & `/agy-ssd-guard` skill**: Added `$schema`, `version`, `author`, `license`, `keywords`, and `suggestedPrompts` to `plugin.json` for direct `agy plugin install`, plus `skills/agy-ssd-guard/SKILL.md`.
 - **Cross-platform CI**: Added `.github/workflows/ci.yml` testing Node 20 & 22 across Ubuntu, macOS, and Windows.
 
+### Acknowledgements
+- Credited [Google AI Developers Forum #208954](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954) for the original root-cause forensic investigation.
+- Credited [Eric Rolph (`eric-rolph/antigravity-ssd-guard`, MIT)](https://github.com/eric-rolph/antigravity-ssd-guard) for design inspiration behind `v0.3.0`'s search/background gates, `GB/hr` alert framing, audit/cleanup CLI, and plugin packaging.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

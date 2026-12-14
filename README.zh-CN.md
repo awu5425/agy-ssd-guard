@@ -111,6 +111,11 @@ node --test tests/ssd-guard.test.cjs
 
 全部 14 项测试均在临时目录隔离运行，不触碰真实 `~/.gemini` 配置，并已接入 GitHub Actions 三端 CI（Ubuntu / macOS / Windows，Node 20 & 22）。
 
+## 致谢
+
+- 感谢 [Google AI Developers Forum #208954（*Antigravity is about to kill my SSD*）](https://discuss.ai.google.dev/t/antigravity-is-about-to-kill-my-ssd/208954) 最先发现并细致取证披露 `LogProgress` 全量重写 `task-*.log` 缺陷。
+- 感谢 [Eric Rolph (`eric-rolph/antigravity-ssd-guard`, MIT)](https://github.com/eric-rolph/antigravity-ssd-guard) 的同类社区防御实现，`v0.3.0` 中的无界递归搜索与 245 MB 单行压缩 JSON 门禁、`WaitMsBeforeAsync <= 1000` 后台门禁、阶梯 `GB/hr` 估算、只读盘点/安全清理 CLI 以及标准 `plugin.json` 打包均参考并吸收了其优秀思路。
+
 ## 开源协议
 
 [MIT](LICENSE)
