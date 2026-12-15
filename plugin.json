@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-ssd-guard",
   "displayName": "AGY SSD Guard",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Proactive 3+1 layer defense against Google Antigravity background task-*.log O(N^2) SSD write amplification: PreToolUse stream/search/bg gates, tiered PreInvocation warnings + automatic upgrade probe, zero-idle-write surgical circuit breaker, RAMDisk junction routing, and read-only audit/cleanup CLI.",
   "author": {
     "name": "awu5425",

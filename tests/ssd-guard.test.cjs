@@ -643,3 +643,34 @@ test('parsePosixPsOutput handles macOS /bin/sh paths, login shells, and space-co
   const singleShell = selectRunawayChildProcess([rows[1], rows[3]], 0, '');
   assert.equal(singleShell?.pid, 202);
 });
+
+test('classifyProbeResult median per-tick detector handles noisy checkpoints cleanly without false positives', () => {
+  // v2.41.1 noisy long-conversation pattern (4.0 MB payload, 3 clean ticks + 2 background checkpoint flushes) -> FIXED
+  const v241Fixed = classifyProbeResult({
+    payloadMB: 4.0,
+    ticksDeltaMB: 4.382,
+    totalDeltaMB: 8.85,
+    tickDeltasMB: [0.156, 0.156, 2.286, 1.628, 0.156],
+  });
+  assert.equal(v241Fixed.verdict, 'fixed');
+  assert.equal(v241Fixed.medianTickMB, 0.156);
+  assert.equal(v241Fixed.fullRewriteTicks, 0);
+
+  // v2.40.0 unpatched pattern -> STILL_AFFECTED
+  const unpatched = classifyProbeResult({
+    payloadMB: 4.0,
+    ticksDeltaMB: 21.3,
+    totalDeltaMB: 25.8,
+    tickDeltasMB: [4.2, 4.1, 4.5, 4.3, 4.2],
+  });
+  assert.equal(unpatched.verdict, 'still_affected');
+
+  // Single full-buffer rewrite spike -> INCONCLUSIVE (must NOT falsely report fixed)
+  const singleSpike = classifyProbeResult({
+    payloadMB: 4.0,
+    ticksDeltaMB: 4.924,
+    totalDeltaMB: 9.2,
+    tickDeltasMB: [0.156, 0.156, 4.3, 0.156, 0.156],
+  });
+  assert.equal(singleSpike.verdict, 'inconclusive');
+});

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const GUARD_VERSION = '0.3.0';
+const GUARD_VERSION = '0.3.1';
 const ALLOW_BYPASS_TOKEN = '# ssd-guard: allow';
 const UPGRADE_PROMPT_COOLDOWN_MS = 10 * 60 * 1000;
 const ALERT_LADDER_MB = Object.freeze([2, 5, 10, 20, 32, 50, 100, 250, 500, 1024]);
@@ -597,15 +597,37 @@ function readAntigravityAppVersion(installDir, env = process.env) {
   return 'unknown';
 }
 
-function classifyProbeResult({ payloadMB, ticksDeltaMB, totalDeltaMB }) {
+function classifyProbeResult({ payloadMB, ticksDeltaMB, totalDeltaMB, tickDeltasMB }) {
   const safePayload = Math.max(0.1, Number(payloadMB) || 2.0);
   const ticks = Number(ticksDeltaMB) || 0;
   const total = Number(totalDeltaMB) || 0;
   const amplificationRatio = Number((total / safePayload).toFixed(2));
-  if (ticks <= 2.0 && amplificationRatio < 2.2) {
+
+  if (Array.isArray(tickDeltasMB) && tickDeltasMB.length >= 3) {
+    const sorted = tickDeltasMB.map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+    if (sorted.length >= 3) {
+      const medianTickMB = Number(sorted[Math.floor(sorted.length / 2)].toFixed(3));
+      const fullRewriteTicks = sorted.filter((d) => d >= safePayload * 0.75).length;
+      if (fullRewriteTicks >= 3 || medianTickMB >= safePayload * 0.75) {
+        return { verdict: 'still_affected', amplificationRatio, medianTickMB, fullRewriteTicks };
+      }
+      if (fullRewriteTicks === 0 && medianTickMB <= Math.min(0.6, safePayload * 0.25)) {
+        return { verdict: 'fixed', amplificationRatio, medianTickMB, fullRewriteTicks };
+      }
+      if (ticks <= safePayload && amplificationRatio < 2.2) {
+        return { verdict: 'fixed', amplificationRatio, medianTickMB, fullRewriteTicks };
+      }
+      if (ticks >= safePayload * 2.5 || amplificationRatio >= 3.5) {
+        return { verdict: 'still_affected', amplificationRatio, medianTickMB, fullRewriteTicks };
+      }
+      return { verdict: 'inconclusive', amplificationRatio, medianTickMB, fullRewriteTicks };
+    }
+  }
+
+  if (ticks <= safePayload && amplificationRatio < 2.2) {
     return { verdict: 'fixed', amplificationRatio };
   }
-  if (ticks >= 5.0 || amplificationRatio >= 3.5) {
+  if (ticks >= safePayload * 2.5 || amplificationRatio >= 3.5) {
     return { verdict: 'still_affected', amplificationRatio };
   }
   return { verdict: 'inconclusive', amplificationRatio };

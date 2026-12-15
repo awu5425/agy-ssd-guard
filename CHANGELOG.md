@@ -2,6 +2,15 @@
 
 All notable changes to `agy-ssd-guard` are documented in this file.
 
+## [0.3.1] - 2026-12-15
+
+### Confirmed Fixed Upstream (`Antigravity v2.41.1`)
+- Verified on Windows 11 (`Antigravity v2.41.1`) with a `6.006 MB` burst + 6 heartbeat ticks (`task-916.log`): per-tick writes dropped to a `0.156 MB` baseline (with occasional `1.6–2.3 MB` background checkpoint spikes unrelated to log size, **0 full-file rewrites**, `1.85x` total vs `6.75x–8x+` on `v2.40.0`). Users upgraded to `v2.41.1+` can safely uninstall `agy-ssd-guard`.
+
+### Fixed & Improved
+- **Noise-resistant per-tick median upgrade probe (`src/upgrade-probe.cjs` & `classifyProbeResult`)**: Increased probe burst from `2.0 MB` to `4.0 MB` and added per-tick median + full-rewrite tick counting so background `.pb` checkpoint flushes in busy long conversations no longer skew `v2.41.1+` into `INCONCLUSIVE` instead of `VERDICT=FIXED`.
+- **macOS POSIX `ps` & CI compatibility (`8d0d021`)**: Added `parsePosixPsOutput()` supporting space-containing `.app` paths and login shell prefixes (`-zsh`), and fixed Test 6 macOS `/bin/sh` tail-call `exec` optimization.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

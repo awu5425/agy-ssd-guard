@@ -8,11 +8,16 @@
 
 [简体中文](README.zh-CN.md)
 
+> **Status Update (2026-12-15): Confirmed fixed in Google Antigravity `v2.41.1`!**
+> Live `6.006 MB` + 6-tick verification on `Antigravity v2.41.1` (`Windows 11`) recorded `INITIAL_DELTA_MB=6.537` and tick deltas of `+0.156 / +0.156 / +0.156 / +2.286 / +1.628 / +0.156 MB` (`1.85x` total, **0 full-buffer rewrites** vs `6.75x–8x+` on `v2.40.0`).
+> - If you are on **`Antigravity v2.41.1+`**, you can safely uninstall `agy-ssd-guard` (`.\scripts\install.ps1 -Uninstall` or `./scripts/install.sh --uninstall`).
+> - If you are still on **`<= v2.40.0`** (or another unpatched build/CLI), keep `agy-ssd-guard` active until you upgrade.
+
 ![Benchmark](assets/x-cover-ssd-write-amp.jpg)
 
 ---
 
-## Why This Exists (Confirmed Real Bug in Antigravity `v2.40.0`)
+## Why This Exists (Confirmed Real Bug in Antigravity `v2.40.0` & Earlier)
 
 When a background `run_command` runs in **Google Antigravity**, `language_server` accumulates the child process's stdout/stderr in memory and polls it roughly every second. Whenever new bytes arrive, it **overwrites the entire `brain/<session-id>/.system_generated/tasks/task-*.log` file from byte 0** instead of appending incrementally (`O_APPEND`) or capping log growth.
 
@@ -161,7 +166,7 @@ npm test
 node --test tests/ssd-guard.test.cjs
 ```
 
-All 14 isolated unit and integration tests run inside temporary directories without touching real `~/.gemini` state.
+All 16 isolated unit and integration tests run inside temporary directories without touching real `~/.gemini` state.
 
 ## Acknowledgements
 

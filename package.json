@@ -1,6 +1,6 @@
 {
   "name": "agy-ssd-guard",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Proactive 3+1 layer defense against Google Antigravity background task-*.log O(N^2) SSD write amplification.",
   "license": "MIT",
   "private": false,

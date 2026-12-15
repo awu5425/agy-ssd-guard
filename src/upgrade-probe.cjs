@@ -156,20 +156,28 @@ async function runUpgradeProbe() {
   }
 
   const w0 = host.writeBytes;
-  const payloadMB = 2.0;
-  const line = `${'P'.repeat(1023)}\n`; // 1024 bytes * 2048 = exact 2.000 MB
-  const payload = line.repeat(2048);
+  const payloadMB = 4.0;
+  const line = `${'P'.repeat(1023)}\n`; // 1024 bytes * 4096 = exact 4.000 MB
+  const payload = line.repeat(4096);
 
   await writeStdoutAsync(payload);
-  await sleepMs(1500);
+  await sleepMs(2000);
   const w1 = queryWriteBytes(host.lsPid);
 
+  let prevW = w1;
   let wFinal = w1;
+  const tickDeltasMB = [];
   for (let i = 1; i <= 5; i += 1) {
     await writeStdoutAsync(`PROBE_TICK_${i}\n`);
-    await sleepMs(1500);
+    await sleepMs(1600);
     const wi = queryWriteBytes(host.lsPid);
-    if (wi >= 0) wFinal = wi;
+    if (wi >= 0) {
+      if (prevW >= 0 && wi >= prevW) {
+        tickDeltasMB.push(Number(((wi - prevW) / (1024 * 1024)).toFixed(3)));
+      }
+      prevW = wi;
+      wFinal = wi;
+    }
   }
 
   const validCounters = w1 >= w0 && wFinal >= w1;
@@ -178,8 +186,8 @@ async function runUpgradeProbe() {
   const totalDeltaMB = validCounters ? Number(((wFinal - w0) / (1024 * 1024)).toFixed(3)) : 0;
 
   const classified = validCounters
-    ? classifyProbeResult({ payloadMB, initialDeltaMB, ticksDeltaMB, totalDeltaMB })
-    : { verdict: 'inconclusive', amplificationRatio: 0 };
+    ? classifyProbeResult({ payloadMB, initialDeltaMB, ticksDeltaMB, totalDeltaMB, tickDeltasMB })
+    : { verdict: 'inconclusive', amplificationRatio: 0, medianTickMB: null };
 
   const record = {
     appVersion,
@@ -190,6 +198,8 @@ async function runUpgradeProbe() {
     initialDeltaMB,
     ticksDeltaMB,
     totalDeltaMB,
+    tickDeltasMB,
+    medianTickMB: classified.medianTickMB ?? null,
     lsPid: host.lsPid,
     checkedAt: new Date().toISOString(),
     probePromptedFingerprint: '',

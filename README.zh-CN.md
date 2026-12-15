@@ -4,11 +4,16 @@
 
 [English](README.md)
 
+> **状态更新（2026-12-15）：已实测确认 Google Antigravity `v2.41.1` 修复该缺陷！**
+> 在 `Windows 11 + Antigravity v2.41.1` 上注入 **`6.006 MB` 负载 + 6 次心跳**（`task-916.log`）实测：初始写入 `6.537 MB`，后续 6 拍增量分别为 `+0.156 / +0.156 / +0.156 / +2.286 / +1.628 / +0.156 MB`（**0 次 6 MB 级全量重写**，总写入倍率 `1.85x`，对比 `v2.40.0` 的 `6.75x–8x+`）。
+> - 若你已升级到 **`Antigravity v2.41.1+`**，本插件已功成身退，可直接执行 `.\scripts\install.ps1 -Uninstall`（或 `./scripts/install.sh --uninstall`）无残留卸载；
+> - 若你仍在 **`v2.40.0` 及更早版本**（或未打补丁的 CLI 版本），建议继续开启本看门狗直到升级完成。
+
 ![实测对比图](assets/x-cover-ssd-write-amp.jpg)
 
 ---
 
-## 为什么做这个工具（已实测确认 `v2.40.0` 仍未修复）
+## 为什么做这个工具（已实测 `v2.40.0` 仍存在、`v2.41.1` 已修复）
 
 在 **Google Antigravity** 中，当 `run_command` 转入后台运行后，`language_server` 会将子进程 stdout/stderr 缓存在内存里，并约每秒轮询一次——只要有哪怕几个字节的新增输出，就会**从头全量覆盖重写 `brain/<会话ID>/.system_generated/tasks/task-*.log`**，而不是使用增量追加（`O_APPEND`）或限制日志体积。
 
@@ -109,7 +114,7 @@ chmod +x scripts/install.sh
 node --test tests/ssd-guard.test.cjs
 ```
 
-全部 14 项测试均在临时目录隔离运行，不触碰真实 `~/.gemini` 配置，并已接入 GitHub Actions 三端 CI（Ubuntu / macOS / Windows，Node 20 & 22）。
+全部 16 项测试均在临时目录隔离运行，不触碰真实 `~/.gemini` 配置，并已接入 GitHub Actions 三端 CI（Ubuntu / macOS / Windows，Node 20 & 22）。
 
 ## 致谢
 
